@@ -1,0 +1,13 @@
+# Local Python environment
+.venv/
+__pycache__/
+*.py[cod]
+
+# Generated voiceovers, timestamps and history
+outputs/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

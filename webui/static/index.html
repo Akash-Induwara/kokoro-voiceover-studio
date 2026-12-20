@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kokoro Voiceover Studio — Voiceover &amp; Timestamp Composer</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%234f9dff'/%3E%3Cstop offset='1' stop-color='%238b5cf6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M20 16v32M20 32l15-16M26 28l13 20' stroke='white' stroke-width='6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E">
+</head>
+<body>
+<div id="app">
+
+  <!-- ================= Top bar ================= -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="22" height="22"><path d="M9 5v22M9 16l8-9M13 13l7 12" stroke="white" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-title">Kokoro Voiceover Studio</div>
+        <div class="brand-sub">Node-based voiceover &amp; timestamp composer</div>
+      </div>
+    </div>
+
+    <div class="topbar-meta">
+      <span class="pill" id="pillDevice" title="Inference device availability"><i class="dot ok"></i><span id="pillDeviceText">Device: CPU</span></span>
+      <span class="pill" title="Kokoro native sample rate">24 kHz</span>
+      <span class="pill hide-sm" title="Kokoro model">Kokoro-82M</span>
+    </div>
+
+    <div class="topbar-actions">
+      <button class="btn ghost" id="btnReset" title="Reset all settings and node positions">Reset</button>
+      <button class="btn ghost" id="btnToggleLeft" title="Show / hide history panel">History</button>
+      <button class="btn ghost" id="btnFit" title="Fit all nodes into view">Fit View</button>
+      <button class="btn ghost" id="btnToggleRight" title="Show / hide run panel">Run Panel</button>
+    </div>
+  </header>
+
+  <!-- ================= Body ================= -->
+  <div class="workspace">
+
+    <!-- Left: queue + history -->
+    <aside class="sidebar left-panel" id="leftPanel">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title">Queue &amp; History</div>
+          <div class="panel-sub" id="historyCount">0 renders</div>
+        </div>
+        <button class="icon-btn" id="btnRefreshHistory" title="Refresh history">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+      </div>
+      <div class="history-list" id="historyList"></div>
+      <div class="panel-foot">
+        <div class="folder-mini"><span class="folder-dot voice"></span><span>outputs/voice</span></div>
+        <div class="folder-mini"><span class="folder-dot ts"></span><span>outputs/timestamps</span></div>
+      </div>
+    </aside>
+
+    <!-- Center: node canvas -->
+    <main class="canvas-wrap" id="canvasWrap">
+      <div class="world" id="world">
+        <svg class="wires" id="wires" width="3200" height="2400" aria-hidden="true"></svg>
+
+        <!-- ============ SCRIPT NODE ============ -->
+        <section class="node node-script" id="node-script" style="left:30px; top:30px; width:380px;">
+          <header class="node-head">
+            <div class="node-title">
+              <span class="node-glyph">Aa</span>
+              <span>Script</span>
+            </div>
+            <span class="node-cat">TEXT INPUT</span>
+          </header>
+          <div class="node-body">
+            <div class="port-row out">
+              <span class="port-name">text</span>
+              <i class="socket out" id="sock-script-text" title="text output"></i>
+            </div>
+
+            <textarea id="scriptText" spellcheck="false" placeholder="Type or paste your voiceover script here…&#10;&#10;Tip: Use line breaks to control chunking, and punctuation to shape delivery."></textarea>
+
+            <div class="script-meta">
+              <div class="stat"><span class="stat-val" id="charCount">0</span><span class="stat-lbl">chars</span></div>
+              <div class="stat"><span class="stat-val" id="wordCount">0</span><span class="stat-lbl">words</span></div>
+              <div class="stat"><span class="stat-val" id="estDuration">~0s</span><span class="stat-lbl">estimate</span></div>
+            </div>
+
+            <div class="btn-row">
+              <button class="btn small" id="btnSample" title="Load the example script">Load Sample</button>
+              <button class="btn small" id="btnImport" title="Import a plain text file">Import .txt</button>
+              <input type="file" id="fileImport" accept=".txt,text/plain" hidden>
+              <button class="btn small ghost" id="btnClear" title="Clear the script">Clear</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============ VOICE LAB NODE ============ -->
+        <section class="node node-voice" id="node-voice" style="left:30px; top:440px; width:380px;">
+          <header class="node-head">
+            <div class="node-title">
+              <span class="node-glyph">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+              </span>
+              <span>Voice Lab</span>
+            </div>
+            <span class="node-cat">VOICE</span>
+          </header>
+          <div class="node-body">
+            <div class="port-row out">
+              <span class="port-name">voice</span>
+              <i class="socket out" id="sock-voice-voice" title="voice output"></i>
+            </div>
+
+            <div class="seg" id="voiceModeSeg" role="tablist">
+              <button type="button" data-mode="single" class="active">Single voice</button>
+              <button type="button" data-mode="blend">Blend voices</button>
+            </div>
+
+            <div id="singlePane">
+              <div class="lbl"><span>Voice</span><span class="lbl-hint">54 voices · 9 languages</span></div>
+              <select id="voiceSelect" title="Choose a Kokoro voice"></select>
+              <div class="hint" id="voiceHint"></div>
+            </div>
+
+            <div id="blendPane" class="hidden">
+              <div class="lbl"><span>Voice blend</span><span class="lbl-hint">weighted mix</span></div>
+              <div id="blendRows" class="blend-rows"></div>
+              <div class="blend-summary" id="blendSummary"></div>
+              <div class="btn-row">
+                <button class="btn small" id="btnAddVoice" title="Add another voice to the blend">+ Add voice</button>
+                <button class="btn small ghost" id="btnEqualize" title="Give every voice the same weight">Equalize</button>
+              </div>
+            </div>
+
+            <div class="lbl spaced"><span>Speed</span><span class="lbl-hint" id="speedValue">1.00×</span></div>
+            <div class="slider-row">
+              <input type="range" id="speedRange" min="0.5" max="2" step="0.01" value="1">
+              <input type="number" id="speedNum" min="0.5" max="2" step="0.01" value="1">
+            </div>
+
+            <details class="advanced">
+              <summary>Advanced voice options</summary>
+              <div class="adv-body">
+                <div class="lbl"><span>Custom voice file (.pt)</span></div>
+                <input type="text" id="customVoicePath" placeholder="C:\path\to\my_voice.pt" spellcheck="false" autocomplete="off">
+                <div class="hint">Optional. Path to a Kokoro voice tensor file. Overrides the single/blend selection above when set.</div>
+              </div>
+            </details>
+          </div>
+        </section>
+
+        <!-- ============ SYNTHESIZER NODE ============ -->
+        <section class="node node-synth" id="node-synth" style="left:480px; top:130px; width:380px;">
+          <header class="node-head">
+            <div class="node-title">
+              <span class="node-glyph">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14v-4M8 18V6M12 20V4M16 17V7M20 14v-4"/></svg>
+              </span>
+              <span>Synthesizer</span>
+            </div>
+            <span class="node-cat">KOKORO ENGINE</span>
+          </header>
+          <div class="node-body">
+            <div class="port-row in">
+              <i class="socket in" id="sock-synth-text" title="text input"></i>
+              <span class="port-name">text</span>
+            </div>
+            <div class="port-row in second">
+              <i class="socket in" id="sock-synth-voice" title="voice input"></i>
+              <span class="port-name">voice</span>
+            </div>
+
+            <div class="grid-2">
+              <div>
+                <div class="lbl"><span>Language</span></div>
+                <select id="langCode" title="Kokoro pipeline language"></select>
+              </div>
+              <div>
+                <div class="lbl"><span>Device</span></div>
+                <select id="device" title="Inference device"></select>
+              </div>
+            </div>
+            <div class="hint" id="langHint"></div>
+
+            <div class="lbl"><span>Model repository</span><span class="lbl-hint">Hugging Face</span></div>
+            <input type="text" id="repoId" list="repoList" value="hexgrad/Kokoro-82M" spellcheck="false" autocomplete="off" title="Hugging Face model repository">
+            <datalist id="repoList"></datalist>
+
+            <div class="lbl spaced"><span>Split pattern <em class="lbl-hint">regex</em></span></div>
+            <input type="text" id="splitPattern" value="\n+" spellcheck="false" autocomplete="off" title="Regex used to split the script into synthesis chunks">
+            <div class="chip-row">
+              <button type="button" class="chip-btn" data-pattern="\n+" title="Split on line breaks">Newline</button>
+              <button type="button" class="chip-btn" data-pattern="(?<=[.!?…])\s+" title="Split after sentence punctuation">Sentence</button>
+              <button type="button" class="chip-btn" data-pattern="\n\s*\n" title="Split on blank lines (paragraphs)">Paragraph</button>
+            </div>
+
+            <label class="check-row" title="Use the transformer-based English G2P (experimental)">
+              <input type="checkbox" id="trf">
+              <span class="checkbox-ui"></span>
+              <span>Transformer G2P (trf) <em>English only · experimental</em></span>
+            </label>
+
+            <div class="run-inline">
+              <button class="btn primary big" id="btnGenerateNode" type="button">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14Z"/></svg>
+                <span>Generate Voiceover</span>
+              </button>
+              <div class="node-status" id="nodeStatus">Ready</div>
+              <div class="progress slim"><div class="progress-bar" id="nodeProgressFill"></div></div>
+            </div>
+
+            <div class="port-row out spaced">
+              <span class="port-name">audio</span>
+              <i class="socket out" id="sock-synth-audio" title="audio output"></i>
+            </div>
+            <div class="port-row out second">
+              <span class="port-name">timeline</span>
+              <i class="socket out" id="sock-synth-timeline" title="timeline output"></i>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============ TIMESTAMPS NODE ============ -->
+        <section class="node node-timing" id="node-timing" style="left:920px; top:30px; width:360px;">
+          <header class="node-head">
+            <div class="node-title">
+              <span class="node-glyph">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+              </span>
+              <span>Timestamps</span>
+            </div>
+            <span class="node-cat">CAPTIONS</span>
+          </header>
+          <div class="node-body">
+            <div class="port-row in">
+              <i class="socket in" id="sock-timing-timeline" title="timeline input"></i>
+              <span class="port-name">timeline</span>
+            </div>
+
+            <div class="lbl spaced"><span>Pause between chunks</span><span class="lbl-hint" id="pauseValue">100 ms</span></div>
+            <div class="slider-row">
+              <input type="range" id="pauseRange" min="0" max="1500" step="10" value="100">
+              <input type="number" id="pauseNum" min="0" max="1500" step="10" value="100">
+            </div>
+
+            <div class="lbl"><span>Cue length</span></div>
+            <select id="cueUnit" title="How caption cues are grouped">
+              <option value="chunk">Chunk — one cue per synthesized chunk</option>
+              <option value="sentence">Sentence — one cue per sentence</option>
+              <option value="word">Word — one cue per word</option>
+            </select>
+
+            <div class="lbl spaced"><span>Save timestamp formats</span><span class="lbl-hint">separate folder</span></div>
+            <div class="toggle-grid">
+              <label class="toggle-chip"><input type="checkbox" id="tsSrt" checked><span><b>SRT</b><em>Subtitles</em></span></label>
+              <label class="toggle-chip"><input type="checkbox" id="tsVtt"><span><b>VTT</b><em>Web captions</em></span></label>
+              <label class="toggle-chip"><input type="checkbox" id="tsJson" checked><span><b>JSON</b><em>Word timings</em></span></label>
+              <label class="toggle-chip"><input type="checkbox" id="tsTxt"><span><b>TXT</b><em>Timed script</em></span></label>
+            </div>
+
+            <div class="info-box">
+              <b>Tip:</b> JSON includes chunk, sentence and word-level timings plus phonemes. Word cues need token timings, which Kokoro exposes for English pipelines.
+            </div>
+
+            <div class="port-row out spaced">
+              <span class="port-name">captions</span>
+              <i class="socket out" id="sock-timing-captions" title="captions output"></i>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============ EXPORT NODE ============ -->
+        <section class="node node-export" id="node-export" style="left:920px; top:520px; width:360px;">
+          <header class="node-head">
+            <div class="node-title">
+              <span class="node-glyph">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>
+              </span>
+              <span>Export</span>
+            </div>
+            <span class="node-cat">OUTPUT</span>
+          </header>
+          <div class="node-body">
+            <div class="port-row in">
+              <i class="socket in" id="sock-export-audio" title="audio input"></i>
+              <span class="port-name">audio</span>
+            </div>
+            <div class="port-row in second">
+              <i class="socket in" id="sock-export-captions" title="captions input"></i>
+              <span class="port-name">captions</span>
+            </div>
+
+            <div class="grid-2">
+              <div>
+                <div class="lbl"><span>Audio format</span></div>
+                <select id="audioFormat" title="Output audio container">
+                  <option value="wav">WAV</option>
+                  <option value="flac">FLAC</option>
+                  <option value="ogg">OGG</option>
+                  <option value="mp3">MP3</option>
+                </select>
+              </div>
+              <div>
+                <div class="lbl"><span>Encoding</span></div>
+                <select id="subtype" title="Audio encoding"></select>
+              </div>
+            </div>
+
+            <div class="lbl spaced"><span>Gain</span><span class="lbl-hint" id="gainValue">0.0 dB</span></div>
+            <div class="slider-row">
+              <input type="range" id="gainRange" min="-12" max="12" step="0.5" value="0">
+              <input type="number" id="gainNum" min="-12" max="12" step="0.5" value="0">
+            </div>
+
+            <div class="grid-2 align-end">
+              <label class="check-row" title="Normalize to a target peak level">
+                <input type="checkbox" id="normalize">
+                <span class="checkbox-ui"></span>
+                <span>Normalize peak</span>
+              </label>
+              <div class="inline-field">
+                <input type="number" id="targetNum" min="-30" max="0" step="0.5" value="-1" disabled title="Target peak level in dBFS">
+                <span class="unit">dB</span>
+              </div>
+            </div>
+
+            <div class="lbl spaced"><span>Filename prefix</span></div>
+            <input type="text" id="filenamePrefix" value="voiceover" maxlength="60" spellcheck="false" autocomplete="off" title="Prefix for saved audio and timestamp files">
+            <div class="path-preview" id="pathPreview"></div>
+
+            <div class="btn-row spaced-top">
+              <button class="btn small" id="btnOpenVoiceFolder" type="button">Open voice folder</button>
+              <button class="btn small" id="btnOpenTsFolder" type="button">Open timestamps folder</button>
+            </div>
+          </div>
+        </section>
+
+      </div><!-- /world -->
+
+      <div class="canvas-hint">Drag empty canvas to pan · Scroll to zoom · Drag node headers to move</div>
+      <div class="zoom-box">
+        <button type="button" id="zoomOut" title="Zoom out">−</button>
+        <span id="zoomLabel">100%</span>
+        <button type="button" id="zoomIn" title="Zoom in">+</button>
+      </div>
+    </main>
+
+    <!-- Right: run + result + log -->
+    <aside class="sidebar right-panel" id="rightPanel">
+      <div class="panel-scroll">
+
+        <section class="panel-section">
+          <div class="section-title">Run</div>
+          <button class="btn primary big full" id="btnGenerate" type="button">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14Z"/></svg>
+            <span>Generate Voiceover</span>
+          </button>
+          <div class="run-status">
+            <div class="run-line"><span id="runStage">Idle</span><span id="runPct">0%</span></div>
+            <div class="progress"><div class="progress-bar" id="runBar"></div></div>
+            <div class="run-msg" id="runMsg">Write a script, tune the nodes, then press Generate.</div>
+            <div class="run-actions">
+              <button class="btn danger small" id="btnCancel" type="button" disabled>Cancel</button>
+              <span class="run-elapsed" id="runElapsed"></span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-title">Result</div>
+          <div id="resultBox">
+            <div class="result-empty">
+              <div class="empty-icon">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+              </div>
+              No result yet. Generate a voiceover to see the player, files and download buttons here.
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-title">Event Log <button type="button" class="link-btn" id="btnClearLog">clear</button></div>
+          <div class="event-log" id="eventLog"></div>
+        </section>
+
+      </div>
+    </aside>
+
+  </div><!-- /workspace -->
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
