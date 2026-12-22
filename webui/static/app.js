@@ -24,6 +24,12 @@
       { voice: "bm_george", weight: 0.4 },
     ],
     speed: 1.0,
+    scenario: "custom",
+    delivery_preset: "natural",
+    variation: 0.35,
+    pitch_semitones: 0,
+    humanize: true,
+    humanize_amount: 0.5,
     custom_voice_path: "",
     lang_code: "a",
     device: "auto",
@@ -78,6 +84,7 @@
     logJobId: null,
     logJobCount: 0,
     voiceMode: "blend",
+    appliedScenario: "custom",
   };
 
   let genNodeHtml = "";
@@ -179,6 +186,23 @@
       }
     });
 
+    // Insert script markers at the cursor
+    $$(".insert-marker").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const ta = $("#scriptText");
+        const marker = btn.dataset.marker || "";
+        const cursorOffset = parseInt(btn.dataset.cursor || String(marker.length), 10);
+        const start = ta.selectionStart == null ? ta.value.length : ta.selectionStart;
+        const end = ta.selectionEnd == null ? start : ta.selectionEnd;
+        ta.value = ta.value.slice(0, start) + marker + ta.value.slice(end);
+        const caret = start + (Number.isFinite(cursorOffset) ? cursorOffset : marker.length);
+        ta.focus();
+        ta.setSelectionRange(caret, caret);
+        updateScriptStats();
+        scheduleSave();
+      });
+    });
+
     // Voice mode
     $$("#voiceModeSeg button").forEach((btn) => {
       btn.addEventListener("click", () => setVoiceMode(btn.dataset.mode));
@@ -186,7 +210,73 @@
 
     $("#voiceSelect").addEventListener("change", () => {
       updateVoiceHint();
+      markScenarioCustom();
       scheduleSave();
+    });
+
+    // Scenario + delivery presets
+    $("#scenarioPreset").addEventListener("change", () => {
+      updateScenarioHint();
+    });
+    $("#btnApplyScenario").addEventListener("click", () => {
+      applyScenario($("#scenarioPreset").value);
+    });
+    $("#deliveryPreset").addEventListener("change", () => {
+      applyDeliveryPreset($("#deliveryPreset").value, { keepScenario: false });
+    });
+
+    $("#variationRange").addEventListener("input", (e) => {
+      markScenarioCustom();
+      setVariation(parseFloat(e.target.value), false);
+    });
+    $("#variationNum").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      if (Number.isFinite(v)) {
+        markScenarioCustom();
+        setVariation(v, false);
+      }
+    });
+    $("#variationNum").addEventListener("change", (e) => {
+      const v = parseFloat(e.target.value);
+      markScenarioCustom();
+      setVariation(Number.isFinite(v) ? v : 0.35, true);
+    });
+    $("#pitchRange").addEventListener("input", (e) => {
+      markScenarioCustom();
+      setPitch(parseFloat(e.target.value), false);
+    });
+    $("#pitchNum").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      if (Number.isFinite(v)) {
+        markScenarioCustom();
+        setPitch(v, false);
+      }
+    });
+    $("#pitchNum").addEventListener("change", (e) => {
+      const v = parseFloat(e.target.value);
+      markScenarioCustom();
+      setPitch(Number.isFinite(v) ? v : 0, true);
+    });
+    $("#humanizeToggle").addEventListener("change", () => {
+      syncHumanizeDisabled();
+      markScenarioCustom();
+      scheduleSave();
+    });
+    $("#humanizeRange").addEventListener("input", (e) => {
+      markScenarioCustom();
+      setHumanizeAmount(parseFloat(e.target.value), false);
+    });
+    $("#humanizeNum").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      if (Number.isFinite(v)) {
+        markScenarioCustom();
+        setHumanizeAmount(v, false);
+      }
+    });
+    $("#humanizeNum").addEventListener("change", (e) => {
+      const v = parseFloat(e.target.value);
+      markScenarioCustom();
+      setHumanizeAmount(Number.isFinite(v) ? v : 0.5, true);
     });
 
     // Blend row delegation
@@ -202,11 +292,13 @@
         if (Number.isFinite(v)) row.querySelector(".blend-weight-range").value = clamp(v, 0, 1);
         updateBlendSummary();
       }
+      markScenarioCustom();
       scheduleSave();
     });
     blendRows.addEventListener("change", (e) => {
       if (e.target.classList.contains("blend-voice")) {
         updateBlendSummary();
+        markScenarioCustom();
         scheduleSave();
       }
     });
@@ -220,6 +312,7 @@
       }
       row.remove();
       updateBlendSummary();
+      markScenarioCustom();
       scheduleSave();
       requestAnimationFrame(updateWires);
     });
@@ -233,6 +326,7 @@
       const candidate = (state.voiceData?.voices || []).find((v) => !used.has(v.id));
       addBlendRow(candidate ? candidate.id : "af_heart", 0.5);
       updateBlendSummary();
+      markScenarioCustom();
       scheduleSave();
       requestAnimationFrame(updateWires);
     });
@@ -246,6 +340,7 @@
         row.querySelector(".blend-weight-num").value = weight.toFixed(2);
       });
       updateBlendSummary();
+      markScenarioCustom();
       scheduleSave();
     });
 
@@ -451,6 +546,7 @@
 
     // Keep voice selects populated
     buildVoiceSelects(DEFAULTS.voice);
+    buildPresetOptions();
   }
 
   function buildVoiceSelects(selected) {
@@ -500,6 +596,106 @@
   }
 
   /* ======================================================================
+     Scenario + delivery presets
+     ====================================================================== */
+  function presetsData() {
+    return state.system?.presets || { delivery: [], scenarios: [], note: "" };
+  }
+
+  function buildPresetOptions() {
+    const data = presetsData();
+    const scenarios = data.scenarios || [];
+    const delivery = data.delivery || [];
+    $("#scenarioPreset").innerHTML =
+      `<option value="custom">Custom / manual blend</option>` +
+      scenarios
+        .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.label)}</option>`)
+        .join("");
+    $("#deliveryPreset").innerHTML = delivery
+      .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)}</option>`)
+      .join("");
+  }
+
+  function findDelivery(id) {
+    return (presetsData().delivery || []).find((p) => p.id === id) || null;
+  }
+
+  function findScenario(id) {
+    return (presetsData().scenarios || []).find((p) => p.id === id) || null;
+  }
+
+  function updateScenarioHint() {
+    const el = $("#scenarioHint");
+    if (!el) return;
+    const sc = findScenario($("#scenarioPreset").value);
+    if (!sc) {
+      el.textContent = "Pick a scenario and press Apply. Manual changes switch back to Custom.";
+      return;
+    }
+    const d = findDelivery(sc.delivery);
+    el.textContent = `${sc.blurb} Delivery: ${d ? d.label : sc.delivery}.`;
+  }
+
+  function updateDeliveryHint() {
+    const el = $("#deliveryHint");
+    if (!el) return;
+    const p = findDelivery($("#deliveryPreset").value);
+    el.textContent = p ? p.blurb : "";
+  }
+
+  function markScenarioCustom(save = true) {
+    state.appliedScenario = "custom";
+    const sel = $("#scenarioPreset");
+    if (sel && sel.value !== "custom") {
+      sel.value = "custom";
+      updateScenarioHint();
+    }
+    if (save) scheduleSave();
+  }
+
+  function applyDeliveryPreset(id, opts = {}) {
+    const p = findDelivery(id) || findDelivery("natural");
+    if (!p) return;
+    $("#deliveryPreset").value = p.id;
+    setSpeed(clamp(numOr(p.speed, 1), 0.5, 2), true);
+    setPause(clamp(numOr(p.pause_ms, 100), 0, 1500), true);
+    setVariation(clamp(numOr(p.variation, 0.35), 0, 1), true);
+    setPitch(clamp(numOr(p.pitch, 0), -2, 2), true);
+    $("#humanizeToggle").checked = p.humanize !== false;
+    setHumanizeAmount(clamp(numOr(p.humanize_amount, 0.5), 0, 1), true);
+    syncHumanizeDisabled();
+    if (!opts.keepScenario) markScenarioCustom(false);
+    updateDeliveryHint();
+    scheduleSave();
+  }
+
+  function applyScenario(id) {
+    const sc = findScenario(id);
+    if (!sc) {
+      toast("Choose a scenario preset first.", "error");
+      return;
+    }
+    const rows = (sc.blend || [])
+      .map((b) => ({ voice: b.voice, weight: clamp(numOr(b.weight, 0.5), 0, 1) }))
+      .filter((b) => voiceExists(b.voice));
+    if (!rows.length) {
+      toast("The voices in that scenario are not available.", "error");
+      return;
+    }
+    setVoiceMode("blend");
+    buildBlendRows(rows);
+    applyDeliveryPreset(sc.delivery || "natural", { keepScenario: true });
+    $("#scenarioPreset").value = sc.id;
+    state.appliedScenario = sc.id;
+    updateScenarioHint();
+    updateBlendSummary();
+    updateVoiceHint();
+    scheduleSave();
+    requestAnimationFrame(updateWires);
+    toast(`Applied "${sc.label}" scenario.`, "ok");
+  }
+
+  /* ======================================================================
      Config read/write
      ====================================================================== */
   function collectConfig() {
@@ -517,6 +713,12 @@
         weight: parseFloat(row.querySelector(".blend-weight-num").value) || 0,
       })),
       speed: n("#speedNum", 1),
+      scenario: state.appliedScenario || "custom",
+      delivery_preset: $("#deliveryPreset").value || "natural",
+      variation: n("#variationNum", 0.35),
+      pitch_semitones: n("#pitchNum", 0),
+      humanize: $("#humanizeToggle").checked,
+      humanize_amount: n("#humanizeNum", 0.5),
       custom_voice_path: t("#customVoicePath"),
       lang_code: $("#langCode").value,
       device: $("#device").value,
@@ -596,7 +798,16 @@
     if (!rows.length) rows = [{ voice: "af_heart", weight: 1 }];
     buildBlendRows(rows);
 
-    setSpeed(clamp(Number(d.speed) || 1, 0.5, 2), true);
+    setSpeed(clamp(numOr(d.speed, 1), 0.5, 2), true);
+
+    setSelectValue($("#scenarioPreset"), d.scenario || "custom", "custom");
+    state.appliedScenario = $("#scenarioPreset").value || "custom";
+    setSelectValue($("#deliveryPreset"), d.delivery_preset || "natural", "natural");
+    setVariation(clamp(numOr(d.variation, DEFAULTS.variation), 0, 1), true);
+    setPitch(clamp(numOr(d.pitch_semitones, DEFAULTS.pitch_semitones), -2, 2), true);
+    $("#humanizeToggle").checked = d.humanize === undefined ? DEFAULTS.humanize : Boolean(d.humanize);
+    setHumanizeAmount(clamp(numOr(d.humanize_amount, DEFAULTS.humanize_amount), 0, 1), true);
+    syncHumanizeDisabled();
 
     $("#customVoicePath").value = typeof d.custom_voice_path === "string" ? d.custom_voice_path : "";
 
@@ -660,7 +871,17 @@
     updateSpeedLabel();
     updatePauseLabel();
     updateGainLabel();
+    updateVariationLabel();
+    updatePitchLabel();
+    updateHumanizeLabel();
+    updateScenarioHint();
+    updateDeliveryHint();
     requestAnimationFrame(updateWires);
+  }
+
+  function numOr(value, fallback) {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : fallback;
   }
 
   function setSelectValue(sel, value, fallback) {
@@ -821,6 +1042,57 @@
     const v = parseFloat($("#gainNum").value);
     const n = Number.isFinite(v) ? v : 0;
     $("#gainValue").textContent = (n > 0 ? "+" : "") + n.toFixed(1) + " dB";
+  }
+
+  function setVariation(value, final) {
+    const v = clamp(Number.isFinite(value) ? value : 0.35, 0, 1);
+    $("#variationRange").value = v;
+    if (final) $("#variationNum").value = v.toFixed(2);
+    else if (document.activeElement !== $("#variationNum")) $("#variationNum").value = v.toFixed(2);
+    updateVariationLabel();
+    scheduleSave();
+  }
+
+  function updateVariationLabel() {
+    const v = parseFloat($("#variationNum").value);
+    $("#variationValue").textContent = Math.round((Number.isFinite(v) ? v : 0) * 100) + "%";
+  }
+
+  function setPitch(value, final) {
+    const v = clamp(Number.isFinite(value) ? value : 0, -2, 2);
+    $("#pitchRange").value = v;
+    if (final) $("#pitchNum").value = v.toFixed(2);
+    else if (document.activeElement !== $("#pitchNum")) $("#pitchNum").value = v.toFixed(2);
+    updatePitchLabel();
+    scheduleSave();
+  }
+
+  function updatePitchLabel() {
+    const v = parseFloat($("#pitchNum").value);
+    const n = Number.isFinite(v) ? v : 0;
+    $("#pitchValue").textContent = (n >= 0 ? "+" : "") + n.toFixed(2) + " st";
+  }
+
+  function setHumanizeAmount(value, final) {
+    const v = clamp(Number.isFinite(value) ? value : 0.5, 0, 1);
+    $("#humanizeRange").value = v;
+    if (final) $("#humanizeNum").value = v.toFixed(2);
+    else if (document.activeElement !== $("#humanizeNum")) $("#humanizeNum").value = v.toFixed(2);
+    updateHumanizeLabel();
+    scheduleSave();
+  }
+
+  function updateHumanizeLabel() {
+    const v = parseFloat($("#humanizeNum").value);
+    const pct = Math.round((Number.isFinite(v) ? v : 0) * 100) + "%";
+    $("#humanizeValue").textContent = $("#humanizeToggle").checked ? pct : "off";
+  }
+
+  function syncHumanizeDisabled() {
+    const off = !$("#humanizeToggle").checked;
+    $("#humanizeRange").disabled = off;
+    $("#humanizeNum").disabled = off;
+    updateHumanizeLabel();
   }
 
   /* ======================================================================
@@ -1308,6 +1580,22 @@
       ? `<div class="warnings"><b>Notes</b><br>${warnings.map(escapeHtml).join("<br>")}</div>`
       : "";
 
+    const delivery = result.delivery || {};
+    const deliveryChips = [];
+    if (delivery.scenario && delivery.scenario !== "custom" && delivery.scenario_label) {
+      deliveryChips.push(`<span class="meta-chip">🎬 ${escapeHtml(delivery.scenario_label)}</span>`);
+    }
+    if (delivery.label) {
+      deliveryChips.push(`<span class="meta-chip">🎭 ${escapeHtml(delivery.label)}</span>`);
+    }
+    if (delivery.humanize && Number(delivery.humanize_amount) > 0) {
+      deliveryChips.push(`<span class="meta-chip">✨ Clean polish ${Math.round(Number(delivery.humanize_amount) * 100)}%</span>`);
+    }
+    if (Number(delivery.pitch_semitones)) {
+      const p = Number(delivery.pitch_semitones);
+      deliveryChips.push(`<span class="meta-chip">Pitch ${p > 0 ? "+" : ""}${p.toFixed(2)} st</span>`);
+    }
+
     box.innerHTML = `
       <div class="result-card">
         <div class="result-title">
@@ -1318,6 +1606,7 @@
         <div class="result-meta">
           <span class="meta-chip">⏱ ${formatDuration(result.duration)}</span>
           <span class="meta-chip">🗣 ${escapeHtml(result.voice_label || "")}</span>
+          ${deliveryChips.join("")}
           <span class="meta-chip">${escapeHtml(result.language?.label || "")}</span>
           <span class="meta-chip">${result.chunks || 0} chunk${(result.chunks || 0) === 1 ? "" : "s"}</span>
           <span class="meta-chip">${result.cues || 0} cue${(result.cues || 0) === 1 ? "" : "s"}</span>

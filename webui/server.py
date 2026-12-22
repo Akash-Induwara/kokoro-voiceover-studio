@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import copy
 import functools
+import hashlib
 import importlib
 import json
 import mimetypes
@@ -134,6 +135,223 @@ FORMAT_MAP = {
 DEFAULT_SUBTYPE = {"wav": "PCM_16", "flac": "PCM_24", "ogg": "VORBIS", "mp3": "MPEG_LAYER_III"}
 TIMESTAMP_FORMATS = ["srt", "vtt", "json", "txt"]
 
+# --------------------------------------------------------------------------- #
+# Delivery / emotion presets
+# --------------------------------------------------------------------------- #
+# Kokoro-82M has no native emotion tokens. Emotion is shaped in this app by a
+# combination of delivery controls: sentence-level pacing variation, punctuation
+# pauses, small clean pitch shifts (speed-compensated resampling) and a dry studio
+# polish chain (gentle EQ + light compression, no reverb). Each preset fills in the
+# sliders in the Voice Lab; the server applies the final values.
+DELIVERY_PRESETS = [
+    {
+        "id": "natural",
+        "label": "Natural — neutral baseline",
+        "blurb": "Balanced, clear read with light human variation.",
+        "speed": 1.0, "pause_ms": 140, "variation": 0.35, "pitch": 0.0,
+        "humanize": True, "humanize_amount": 0.50,
+    },
+    {
+        "id": "conversation",
+        "label": "Conversational — relaxed & friendly",
+        "blurb": "Looser pacing and lively sentence rhythm, like talking to a person.",
+        "speed": 1.03, "pause_ms": 120, "variation": 0.55, "pitch": 0.10,
+        "humanize": True, "humanize_amount": 0.55,
+    },
+    {
+        "id": "upbeat",
+        "label": "Happy — upbeat & bright",
+        "blurb": "Brisk, brighter delivery for friendly and positive scripts.",
+        "speed": 1.08, "pause_ms": 100, "variation": 0.70, "pitch": 0.50,
+        "humanize": True, "humanize_amount": 0.50,
+    },
+    {
+        "id": "excited",
+        "label": "Excited — high energy",
+        "blurb": "Fast, punchy, energetic delivery for promos and hype.",
+        "speed": 1.15, "pause_ms": 80, "variation": 0.85, "pitch": 0.85,
+        "humanize": True, "humanize_amount": 0.40,
+    },
+    {
+        "id": "sad",
+        "label": "Sad — slow & heavy",
+        "blurb": "Slower pace, longer pauses and a lower, heavier tone.",
+        "speed": 0.88, "pause_ms": 280, "variation": 0.45, "pitch": -0.55,
+        "humanize": True, "humanize_amount": 0.60,
+    },
+    {
+        "id": "calm",
+        "label": "Calm — soothing & gentle",
+        "blurb": "Slow, steady, soft delivery for meditation and relaxation.",
+        "speed": 0.90, "pause_ms": 260, "variation": 0.30, "pitch": -0.15,
+        "humanize": True, "humanize_amount": 0.60,
+    },
+    {
+        "id": "serious",
+        "label": "Serious — authoritative",
+        "blurb": "Measured, grounded and confident for documentaries and reports.",
+        "speed": 0.93, "pause_ms": 200, "variation": 0.30, "pitch": -0.30,
+        "humanize": True, "humanize_amount": 0.55,
+    },
+    {
+        "id": "dramatic",
+        "label": "Dramatic — cinematic storytelling",
+        "blurb": "Slow, weighty pacing with dramatic pauses and clean tone.",
+        "speed": 0.86, "pause_ms": 340, "variation": 0.75, "pitch": -0.35,
+        "humanize": True, "humanize_amount": 0.70,
+    },
+    {
+        "id": "soft",
+        "label": "Soft — intimate & close",
+        "blurb": "Gentle, intimate feel with clean studio polish and soft pauses.",
+        "speed": 0.92, "pause_ms": 230, "variation": 0.40, "pitch": 0.15,
+        "humanize": True, "humanize_amount": 0.75,
+    },
+    {
+        "id": "news",
+        "label": "News — clear & brisk",
+        "blurb": "Crisp, articulate and efficient for news and announcements.",
+        "speed": 1.06, "pause_ms": 130, "variation": 0.25, "pitch": 0.0,
+        "humanize": True, "humanize_amount": 0.45,
+    },
+]
+
+# Scenario presets combine a ready-made voice blend with a delivery preset.
+SCENARIO_PRESETS = [
+    {
+        "id": "documentary",
+        "label": "Documentary Narrator",
+        "blurb": "Deep, measured, cinematic voice for docs and long-form video.",
+        "blend": [
+            {"voice": "am_onyx", "weight": 0.40},
+            {"voice": "am_michael", "weight": 0.35},
+            {"voice": "bm_george", "weight": 0.25},
+        ],
+        "delivery": "serious",
+    },
+    {
+        "id": "trailer",
+        "label": "Cinematic Trailer",
+        "blurb": "Big, slow, dramatic read for trailers, teasers and intros.",
+        "blend": [
+            {"voice": "am_onyx", "weight": 0.50},
+            {"voice": "am_fenrir", "weight": 0.30},
+            {"voice": "bm_george", "weight": 0.20},
+        ],
+        "delivery": "dramatic",
+    },
+    {
+        "id": "audiobook_m",
+        "label": "Audiobook — Warm Male",
+        "blurb": "Easy-going storytelling voice for fiction and non-fiction.",
+        "blend": [
+            {"voice": "bm_george", "weight": 0.45},
+            {"voice": "am_michael", "weight": 0.35},
+            {"voice": "am_adam", "weight": 0.20},
+        ],
+        "delivery": "conversation",
+    },
+    {
+        "id": "audiobook_f",
+        "label": "Audiobook — Warm Female",
+        "blurb": "Soft, expressive female storyteller for books and narration.",
+        "blend": [
+            {"voice": "af_bella", "weight": 0.60},
+            {"voice": "af_heart", "weight": 0.25},
+            {"voice": "af_sarah", "weight": 0.15},
+        ],
+        "delivery": "conversation",
+    },
+    {
+        "id": "explainer",
+        "label": "YouTube Explainer",
+        "blurb": "Clear and upbeat for tutorials, reviews and explainers.",
+        "blend": [
+            {"voice": "am_michael", "weight": 0.55},
+            {"voice": "am_adam", "weight": 0.25},
+            {"voice": "am_fenrir", "weight": 0.20},
+        ],
+        "delivery": "upbeat",
+    },
+    {
+        "id": "promo",
+        "label": "Promo / Ad Read",
+        "blurb": "High-energy commercial read with punch and drive.",
+        "blend": [
+            {"voice": "am_fenrir", "weight": 0.50},
+            {"voice": "am_onyx", "weight": 0.25},
+            {"voice": "am_adam", "weight": 0.25},
+        ],
+        "delivery": "excited",
+    },
+    {
+        "id": "news",
+        "label": "News Anchor",
+        "blurb": "Crisp, authoritative delivery for news, reports and briefings.",
+        "blend": [
+            {"voice": "am_michael", "weight": 0.55},
+            {"voice": "bm_george", "weight": 0.25},
+            {"voice": "am_adam", "weight": 0.20},
+        ],
+        "delivery": "news",
+    },
+    {
+        "id": "meditation",
+        "label": "Calm Meditation",
+        "blurb": "Slow, soothing female voice for meditation and sleep content.",
+        "blend": [
+            {"voice": "af_bella", "weight": 0.55},
+            {"voice": "af_heart", "weight": 0.25},
+            {"voice": "af_sarah", "weight": 0.20},
+        ],
+        "delivery": "calm",
+    },
+    {
+        "id": "soft",
+        "label": "Intimate / Soft Female",
+        "blurb": "Close, gentle voice for personal stories and soft narration.",
+        "blend": [
+            {"voice": "af_bella", "weight": 0.70},
+            {"voice": "af_heart", "weight": 0.30},
+        ],
+        "delivery": "soft",
+    },
+    {
+        "id": "sad",
+        "label": "Emotional / Sad Monologue",
+        "blurb": "Slow, reflective female read for emotional storytelling.",
+        "blend": [
+            {"voice": "af_bella", "weight": 0.55},
+            {"voice": "af_heart", "weight": 0.25},
+            {"voice": "af_sarah", "weight": 0.20},
+        ],
+        "delivery": "sad",
+    },
+    {
+        "id": "assistant",
+        "label": "Friendly Assistant",
+        "blurb": "Warm, approachable female voice for demos, IVR and assistants.",
+        "blend": [
+            {"voice": "af_bella", "weight": 0.60},
+            {"voice": "af_heart", "weight": 0.40},
+        ],
+        "delivery": "conversation",
+    },
+    {
+        "id": "corporate",
+        "label": "Corporate / Training",
+        "blurb": "Neutral professional narration for courses and e-learning.",
+        "blend": [
+            {"voice": "am_michael", "weight": 0.50},
+            {"voice": "am_adam", "weight": 0.30},
+            {"voice": "bm_george", "weight": 0.20},
+        ],
+        "delivery": "natural",
+    },
+]
+DELIVERY_BY_ID = {p["id"]: p for p in DELIVERY_PRESETS}
+SCENARIO_BY_ID = {p["id"]: p for p in SCENARIO_PRESETS}
+
 VOICE_DIR.mkdir(parents=True, exist_ok=True)
 TS_DIR.mkdir(parents=True, exist_ok=True)
 OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -169,7 +387,7 @@ def clean_text(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip()
 
 
-def extract_words(tokens, offset: float, chunk_duration: float) -> list[dict]:
+def extract_words(tokens, offset: float, chunk_duration: float, time_scale: float = 1.0) -> list[dict]:
     """Group Kokoro MTokens into word-level timestamps relative to full audio."""
     if not tokens:
         return []
@@ -200,8 +418,8 @@ def extract_words(tokens, offset: float, chunk_duration: float) -> list[dict]:
         text = clean_text(w["text"])
         if not text:
             continue
-        start = offset + max(0.0, min(w["start"], chunk_duration))
-        end = offset + max(0.0, min(w["end"], chunk_duration))
+        start = offset + max(0.0, min(w["start"] * time_scale, chunk_duration))
+        end = offset + max(0.0, min(w["end"] * time_scale, chunk_duration))
         if end <= start:
             end = start + 0.01
         words.append({"text": text, "start": round(start, 4), "end": round(end, 4)})
@@ -212,6 +430,488 @@ def split_sentences(text: str) -> list[str]:
     parts = re.findall(r"[^.!?\u3002\uff01\uff1f\u2026]+(?:[.!?\u3002\uff01\uff1f\u2026]+|$)", text or "")
     out = [clean_text(p) for p in parts if clean_text(p)]
     return out or ([clean_text(text)] if clean_text(text) else [])
+
+
+_ABBREV_END_RE = re.compile(
+    r"(?i)(?:^|[\s(\"'\[\u201c\u2018])(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|fig|inc|ltd|co|"
+    r"gen|sen|rep|gov|sgt|capt|lt|col|mt|approx|dept|est|min|max|vol|e\.g|i\.e)\.$"
+)
+_INITIAL_RE = re.compile(r"(?:^|[.\s(\"'\[\u201c\u2018])[A-Za-z]\.$")
+
+
+def _looks_like_abbrev(token: str) -> bool:
+    return bool(_ABBREV_END_RE.search(token) or _INITIAL_RE.search(token))
+
+
+def split_performance_pieces(text: str) -> list[dict]:
+    """Split text into sentence pieces, marking whether a line break followed.
+
+    Careful about decimals, initials and common abbreviations. Returns
+    [{"text": ..., "line_break_after": bool}, ...].
+    """
+    text = (text or "").strip()
+    if not text:
+        return []
+    out: list[dict] = []
+    buf: list[str] = []
+    i, n = 0, len(text)
+    closing = "\"')]}\u201d\u2019\u00bb"
+
+    def flush(line_break: bool):
+        seg = clean_text("".join(buf))
+        buf.clear()
+        if seg:
+            out.append({"text": seg, "line_break_after": bool(line_break)})
+
+    while i < n:
+        ch = text[i]
+        if ch in "\r\n":
+            flush(True)
+            while i < n and text[i] in "\r\n":
+                i += 1
+            continue
+        buf.append(ch)
+        if ch in ".!?\u2026\u3002\uff01\uff1f":
+            j = i + 1
+            while j < n and text[j] in ".!?\u2026\u3002\uff01\uff1f":
+                j += 1
+            while j < n and text[j] in closing:
+                j += 1
+            # Decimals ("1.16"), URLs and abbreviations inside a token are not boundaries.
+            if j < n and text[j] not in " \t\r\n":
+                if j > i + 1:
+                    buf.extend(text[i + 1:j])
+                    i = j
+                    continue
+                i += 1
+                continue
+            k = j
+            while k < n and text[k] in " \t":
+                k += 1
+            boundary = False
+            if k >= n or text[k] in "\r\n":
+                boundary = True
+            elif text[k].islower() or text[k] in ",;:)":
+                boundary = False
+            elif ch == "." and j == i + 1 and _looks_like_abbrev("".join(buf)):
+                boundary = False
+            else:
+                boundary = True
+            if boundary:
+                if j > i + 1:
+                    buf.extend(text[i + 1:j])
+                line_break = k < n and text[k] in "\r\n"
+                flush(line_break)
+                i = k if line_break else j
+                continue
+            if j > i + 1:
+                buf.extend(text[i + 1:j])
+                i = j
+                continue
+        i += 1
+    flush(False)
+    return out
+
+
+def split_performance_segments(text: str) -> list[str]:
+    """Split a script into sentence-sized synthesis segments."""
+    return [p["text"] for p in split_performance_pieces(text)]
+
+
+def build_performance_segments(text: str, split_pattern: str | None) -> list[dict]:
+    """Respect the user's split pattern, then refine each part into sentences."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return []
+    if split_pattern:
+        try:
+            parts = re.split(split_pattern, stripped)
+        except re.error:
+            parts = [stripped]
+    else:
+        parts = [stripped]
+    segments: list[dict] = []
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        sents = split_performance_segments(part)
+        for si, s in enumerate(sents):
+            segments.append({"text": s, "part_end": si == len(sents) - 1})
+    return segments
+
+
+# ---- Inline script markers ------------------------------------------------- #
+_MARKER_RE = re.compile(r"\[(/?)(pause|chapter|slow|fast|rate)(?=[\s\]:])([^\]]*)\]", re.IGNORECASE)
+_DURATION_RE = re.compile(
+    r"^(\d+(?:\.\d+)?|\.\d+)\s*(ms|msec|milliseconds?|s|sec|secs|seconds?)?$",
+    re.IGNORECASE,
+)
+_RATE_RE = re.compile(r"^(\d+(?:\.\d+)?|\.\d+)\s*x?$", re.IGNORECASE)
+_PUNCT_END_RE = re.compile(r"[.!?\u2026\u3002\uff01\uff1f][\"')\]\u201d\u2019\u00bb]*$")
+
+
+def _parse_duration_seconds(arg: str, default: float | None, label: str) -> float:
+    raw = (arg or "").strip().lstrip(":").strip()
+    if not raw:
+        if default is not None:
+            return default
+        raise ValueError(f"[{label}] needs a duration, e.g. [{label} 2s].")
+    m = _DURATION_RE.match(raw)
+    if not m:
+        raise ValueError(
+            f"Invalid duration '{raw}' in [{label} ...]. Use e.g. [{label} 2s] or [{label} 500ms]."
+        )
+    value = float(m.group(1))
+    unit = (m.group(2) or "s").lower()
+    if unit.startswith("m"):
+        value /= 1000.0
+    if value < 0.0 or value > 120.0:
+        raise ValueError(f"Pause duration in [{label} ...] must be between 0 and 120 seconds.")
+    return value
+
+
+def _parse_rate_multiplier(arg: str) -> float:
+    raw = (arg or "").strip().lstrip(":").strip().lower()
+    m = _RATE_RE.match(raw)
+    if not m:
+        raise ValueError(
+            "Use [rate 0.85]...[/rate] with a number between 0.5 and 2.0 (e.g. [rate 0.85])."
+        )
+    value = float(m.group(1))
+    if value < 0.5 or value > 2.0:
+        raise ValueError("Rate multiplier must be between 0.5 and 2.0 (e.g. [rate 0.85]).")
+    return value
+
+
+def parse_marked_script(text: str) -> tuple[list[dict], float, float, int]:
+    """Parse [pause], [chapter], [slow]/[fast] and [rate X] markers.
+
+    Returns (segments, leading_pause_s, trailing_pause_s, marker_count).
+    """
+    events: list[dict] = []
+    buf: list[str] = []
+    rate = 1.0
+    stack: list[dict] = []
+    marker_count = 0
+
+    def flush_text():
+        if not buf:
+            return
+        chunk = "".join(buf)
+        buf.clear()
+        if chunk.strip():
+            events.append({"type": "speech", "text": chunk, "rate": rate})
+
+    src = text or ""
+    pos = 0
+    for m in _MARKER_RE.finditer(src):
+        if m.start() > pos:
+            buf.append(src[pos:m.start()])
+        closing = bool(m.group(1))
+        kind = m.group(2).lower()
+        arg = m.group(3) or ""
+        token_text = m.group(0)
+        marker_count += 1
+        if closing:
+            if kind not in ("slow", "fast", "rate"):
+                raise ValueError(f"{token_text} is not a valid closing tag.")
+            flush_text()
+            if not stack:
+                raise ValueError(f"Closing tag {token_text} has no matching opening tag.")
+            if stack[-1]["kind"] != kind:
+                raise ValueError(
+                    f"Closing tag {token_text} does not match its opening [{stack[-1]['kind']} ...]."
+                )
+            entry = stack.pop()
+            rate = entry["rate_before"]
+        elif kind in ("slow", "fast"):
+            if arg.strip():
+                raise ValueError(f"[{kind}] does not take a value. Close it with [/{kind}].")
+            flush_text()
+            mult = 0.88 if kind == "slow" else 1.14
+            new_rate = rate * mult
+            if new_rate < 0.35 or new_rate > 2.5:
+                raise ValueError(
+                    f"Combined speed rate {new_rate:.2f}x is too extreme. Keep it between 0.35x and 2.5x."
+                )
+            stack.append({"kind": kind, "rate_before": rate})
+            rate = new_rate
+        elif kind == "rate":
+            flush_text()
+            mult = _parse_rate_multiplier(arg)
+            new_rate = rate * mult
+            if new_rate < 0.35 or new_rate > 2.5:
+                raise ValueError(
+                    f"Combined speed rate {new_rate:.2f}x is too extreme. Keep it between 0.35x and 2.5x."
+                )
+            stack.append({"kind": kind, "rate_before": rate})
+            rate = new_rate
+        else:  # pause / chapter
+            flush_text()
+            if kind == "pause":
+                sec = _parse_duration_seconds(arg, default=None, label="pause")
+            else:
+                sec = _parse_duration_seconds(arg, default=2.0, label="chapter")
+            events.append({"type": "pause", "seconds": sec})
+        pos = m.end()
+    if pos < len(src):
+        buf.append(src[pos:])
+    flush_text()
+    if stack:
+        top = stack[-1]
+        raise ValueError(f"Unclosed [{top['kind']}] marker. Add [/{top['kind']}].")
+
+    segments: list[dict] = []
+    leading_pause_s = 0.0
+    pending_pause_s = 0.0
+    for ev in events:
+        if ev["type"] == "pause":
+            if segments:
+                pending_pause_s += ev["seconds"]
+            else:
+                leading_pause_s += ev["seconds"]
+            continue
+        raw_text = ev["text"]
+        ends_newline = bool(re.search(r"[\r\n]\s*$", raw_text))
+        pieces = split_performance_pieces(raw_text)
+        if not pieces:
+            continue
+        if ends_newline:
+            pieces[-1]["line_break_after"] = True
+        if pending_pause_s > 0 and segments:
+            segments[-1]["explicit_pause_after"] = round(
+                segments[-1]["explicit_pause_after"] + pending_pause_s, 4
+            )
+            pending_pause_s = 0.0
+        for piece in pieces:
+            piece_text = piece["text"]
+            ends_punct = bool(_PUNCT_END_RE.search(piece_text))
+            sentence_end = bool(piece["line_break_after"] or ends_punct)
+            segments.append({
+                "text": piece_text,
+                "rate_mult": round(ev["rate"], 4),
+                "explicit_pause_after": 0.0,
+                "paragraph_after": bool(piece["line_break_after"]),
+                "sentence_end": sentence_end,
+            })
+    trailing_pause_s = pending_pause_s if segments else 0.0
+    return segments, leading_pause_s, trailing_pause_s, marker_count
+
+
+def build_directed_script(text: str, split_pattern: str | None) -> dict:
+    """Turn a script into directed segments (with or without inline markers)."""
+    if _MARKER_RE.search(text or ""):
+        segments, lead, trail, count = parse_marked_script(text)
+        return {
+            "segments": segments,
+            "leading_pause_s": lead,
+            "trailing_pause_s": trail,
+            "marker_count": count,
+        }
+    paragraph_mode = bool(split_pattern) and (
+        "\\n" in split_pattern or "\n" in split_pattern or "\\r" in split_pattern
+    )
+    plain = build_performance_segments(text, split_pattern)
+    segments = []
+    for seg in plain:
+        segments.append({
+            "text": seg["text"],
+            "rate_mult": 1.0,
+            "explicit_pause_after": 0.0,
+            "paragraph_after": bool(paragraph_mode and seg["part_end"]),
+            "sentence_end": True,
+        })
+    return {
+        "segments": segments,
+        "leading_pause_s": 0.0,
+        "trailing_pause_s": 0.0,
+        "marker_count": 0,
+    }
+
+
+def _deterministic_unit(text: str, idx: int) -> float:
+    digest = hashlib.sha256(f"{idx}:{text}".encode("utf-8")).digest()
+    return int.from_bytes(digest[:4], "big") / 0xFFFFFFFF
+
+
+def compute_segment_prosody(
+    text: str,
+    idx: int,
+    paragraph_after: bool,
+    has_next: bool,
+    base_speed: float,
+    base_pause_s: float,
+    variation: float,
+    sentence_end: bool = True,
+) -> tuple[float, float]:
+    """Return (speed, gap_after_seconds) for one segment.
+
+    Small deterministic differences in pacing and pauses are what stop a TTS
+    read from sounding metronomic. Punctuation guides the emphasis.
+    """
+    if not sentence_end:
+        # Mid-sentence fragment created by an inline marker: keep it seamless.
+        return max(0.25, min(3.0, base_speed)), 0.0
+    t = (text or "").strip()
+    speed_mul = 1.0
+    extra_pause = 0.0
+    pause_mul = 1.0
+    if variation > 0.001 and t:
+        stripped_tail = t.rstrip("\"')]}\u201d\u2019\u00bb")
+        if stripped_tail.endswith("?"):
+            speed_mul *= 1.0 - 0.035 * variation
+            extra_pause += 0.030 * variation
+        elif stripped_tail.endswith("!"):
+            speed_mul *= 1.0 + 0.030 * variation
+            extra_pause += 0.020 * variation
+        elif stripped_tail.endswith("\u2026") or stripped_tail.endswith("..."):
+            speed_mul *= 1.0 - 0.060 * variation
+            extra_pause += 0.190 * variation
+        else:
+            extra_pause += 0.045 * variation
+        punct_breaks = len(re.findall(r"[,;:\u2014\u2013]|\s-\s", t))
+        if punct_breaks >= 2:
+            speed_mul *= 1.0 - min(0.05, 0.015 * punct_breaks) * variation
+        elif punct_breaks == 1 and len(t.split()) > 14:
+            speed_mul *= 1.0 - 0.02 * variation
+        words = len(t.split())
+        if words <= 4:
+            speed_mul *= 1.0 - 0.025 * variation
+            extra_pause += 0.02 * variation
+        rnd = _deterministic_unit(t, idx)
+        rnd2 = _deterministic_unit("pause:" + t, idx)
+        speed_mul *= 1.0 + (rnd - 0.5) * 0.06 * variation
+        pause_mul = 1.0 + (rnd2 - 0.5) * 0.45 * variation
+        if paragraph_after and has_next:
+            extra_pause += 0.28 * variation
+    speed = max(0.25, min(3.0, base_speed * speed_mul))
+    gap = max(0.0, min(6.0, base_pause_s * pause_mul + extra_pause))
+    return speed, gap
+
+
+# --------------------------------------------------------------------------- #
+# Clean voice polish (numpy only, keeps duration/timings intact)
+# --------------------------------------------------------------------------- #
+def _eq_gain_db(freqs, amount: float):
+    import numpy as np
+
+    f = np.maximum(freqs, 1.0)
+    gain = np.zeros_like(f, dtype=np.float64)
+    # Gentle rumble removal (~65 Hz, zero-phase).
+    hp = np.clip(f / 65.0, 1e-4, None)
+    gain += -10.0 * np.log10(1.0 + (1.0 / hp) ** 4) * (0.55 + 0.35 * amount)
+
+    def bell(fc: float, db: float, width_oct: float):
+        return db * np.exp(-0.5 * (np.log2(f / fc) / width_oct) ** 2)
+
+    # Subtle, mostly corrective curve: keep Kokoro's dry clarity intact.
+    gain += bell(190.0, 0.9 * (0.35 + 0.65 * amount), 1.0)    # slight warmth
+    gain += bell(400.0, -0.5 * amount, 0.7)                   # trim boxiness
+    gain += bell(3200.0, 1.1 * (0.30 + 0.70 * amount), 1.0)   # gentle presence
+    gain += bell(6500.0, -0.4 * amount, 0.6)                  # tame harshness
+    air = 0.5 * (1.0 + np.tanh(np.log2(f / 9000.0) * 1.3))
+    gain += 0.8 * (0.30 + 0.70 * amount) * air                # a touch of air
+    return gain
+
+
+def eq_humanize(audio, sr: int, amount: float):
+    import numpy as np
+
+    x = audio.astype(np.float32, copy=False)
+    n = x.size
+    if n < 512:
+        return x
+    nfft = 1 << max(0, (n - 1).bit_length())
+    if nfft > 1 << 26:
+        nfft = 1 << 26  # memory guard; never reached by normal scripts
+        x = x[:nfft]
+        n = nfft
+    spec = np.fft.rfft(x.astype(np.float64), n=nfft)
+    freqs = np.fft.rfftfreq(nfft, 1.0 / sr)
+    spec *= 10.0 ** (_eq_gain_db(freqs, amount) / 20.0)
+    y = np.fft.irfft(spec, n=nfft)[:n]
+    return y.astype(np.float32)
+
+
+def compress_humanize(audio, sr: int, amount: float):
+    import numpy as np
+
+    x = audio.astype(np.float32, copy=False)
+    n = x.size
+    if n < sr * 0.1:
+        return x
+    orig_rms = float(np.sqrt(np.mean(x.astype(np.float64) ** 2))) + 1e-9
+    rms_db = 20.0 * np.log10(orig_rms)
+    thresh_db = rms_db - 2.5
+    ratio = 1.0 + 1.0 * amount
+    block = max(1, int(sr * 0.004))
+    nblocks = (n + block - 1) // block
+    padded = np.zeros(nblocks * block, dtype=np.float32)
+    padded[:n] = x
+    power = (padded.reshape(nblocks, block).astype(np.float64) ** 2).mean(axis=1)
+    wlen = max(1, int(round(0.025 * sr / block)))
+    if wlen > 1:
+        w = np.hanning(wlen * 2 + 1)
+        w /= w.sum()
+        power = np.convolve(power, w, mode="same")
+    env_db = 20.0 * np.log10(np.sqrt(np.maximum(power, 1e-16)) + 1e-9)
+    over = np.maximum(0.0, env_db - thresh_db)
+    gain = 10.0 ** ((-over * (1.0 - 1.0 / ratio)) / 20.0)
+    centers = (np.arange(nblocks) + 0.5) * block
+    sample_gain = np.interp(np.arange(n, dtype=np.float64), centers, gain).astype(np.float32)
+    y = x * sample_gain
+    new_rms = float(np.sqrt(np.mean(y.astype(np.float64) ** 2))) + 1e-9
+    makeup = min(orig_rms / new_rms, 4.0)
+    return (y * makeup).astype(np.float32)
+
+
+def humanize_audio(audio, sr: int, amount: float):
+    """Clean studio polish only: gentle EQ + light compression. No reverb."""
+    if amount <= 0.001:
+        return audio.astype("float32", copy=False)
+    y = eq_humanize(audio, sr, amount)
+    y = compress_humanize(y, sr, amount)
+    return y
+
+
+def resample_audio(audio, ratio: float):
+    """Clean high-quality resampling (Catmull-Rom). ratio>1 speeds up & raises pitch."""
+    import numpy as np
+
+    x = audio.astype(np.float32, copy=False).reshape(-1)
+    n = x.size
+    if n < 4 or abs(ratio - 1.0) < 1e-6:
+        return x
+    out_len = max(2, int(round(n / ratio)))
+    t = np.arange(out_len, dtype=np.float64) * float(ratio)
+    i0 = np.floor(t).astype(np.int64)
+    frac = t - i0
+    im1 = np.clip(i0 - 1, 0, n - 1)
+    i1 = np.clip(i0, 0, n - 1)
+    i2 = np.clip(i0 + 1, 0, n - 1)
+    i3 = np.clip(i0 + 2, 0, n - 1)
+    y0, y1, y2, y3 = x[im1], x[i1], x[i2], x[i3]
+    a = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3
+    b = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3
+    c = -0.5 * y0 + 0.5 * y2
+    d = y1
+    out = ((a * frac + b) * frac + c) * frac + d
+    return out.astype(np.float32)
+
+
+def soft_limit(audio):
+    import numpy as np
+
+    x = audio.astype(np.float32, copy=False)
+    peak = float(np.max(np.abs(x))) if x.size else 0.0
+    if peak <= 0.95:
+        return np.clip(x, -1.0, 1.0)
+    mag = np.abs(x)
+    knee = 0.95
+    over = np.maximum(0.0, mag - knee)
+    shaped = np.where(mag > knee, np.sign(x) * (knee + 0.045 * np.tanh(over / 0.045)), x)
+    return np.clip(shaped, -0.995, 0.995).astype(np.float32)
 
 
 def build_cues(chunks: list[dict], unit: str) -> tuple[list[dict], str | None]:
@@ -358,6 +1058,11 @@ def get_system_info() -> dict:
         ],
         "repos": SUPPORTED_REPOS,
         "timestamp_formats": TIMESTAMP_FORMATS,
+        "presets": {
+            "delivery": DELIVERY_PRESETS,
+            "scenarios": SCENARIO_PRESETS,
+            "note": "Kokoro has no native emotion tokens; delivery presets shape pacing, pauses, pitch and tone.",
+        },
         "folders": {"voice": str(VOICE_DIR), "timestamps": str(TS_DIR)},
         "relative_folders": {"voice": "outputs/voice", "timestamps": "outputs/timestamps"},
         "kokoro_version": kokoro_version,
@@ -636,8 +1341,41 @@ def clean_config(raw: dict) -> dict:
         target_db = -1.0
     target_db = max(-30.0, min(0.0, target_db))
 
+    delivery_preset = str(raw.get("delivery_preset") or "natural").strip().lower()
+    if delivery_preset not in DELIVERY_BY_ID:
+        delivery_preset = "natural"
+    scenario = str(raw.get("scenario") or "custom").strip().lower()
+    if scenario not in SCENARIO_BY_ID:
+        scenario = "custom"
+    try:
+        variation = float(raw.get("variation", 0.35))
+    except (TypeError, ValueError):
+        variation = 0.35
+    variation = max(0.0, min(1.0, variation))
+    try:
+        pitch_semitones = float(raw.get("pitch_semitones", 0.0))
+    except (TypeError, ValueError):
+        pitch_semitones = 0.0
+    pitch_semitones = max(-4.0, min(4.0, pitch_semitones))
+    humanize_raw = raw.get("humanize", True)
+    if isinstance(humanize_raw, str):
+        humanize = humanize_raw.strip().lower() not in ("0", "false", "no", "off", "")
+    else:
+        humanize = bool(humanize_raw)
+    try:
+        humanize_amount = float(raw.get("humanize_amount", 0.5))
+    except (TypeError, ValueError):
+        humanize_amount = 0.5
+    humanize_amount = max(0.0, min(1.0, humanize_amount))
+
+    try:
+        directed = build_directed_script(text, split_pattern)
+    except ValueError as exc:
+        raise ValueError(f"Script marker error: {exc}") from exc
+
     return {
         "text": text,
+        "_directed": directed,
         "lang_code": lang,
         "device": device,
         "voice_mode": voice_mode,
@@ -645,6 +1383,12 @@ def clean_config(raw: dict) -> dict:
         "blend": blend,
         "custom_voice_path": custom_path,
         "speed": round(speed, 4),
+        "delivery_preset": delivery_preset,
+        "scenario": scenario,
+        "variation": round(variation, 4),
+        "pitch_semitones": round(pitch_semitones, 3),
+        "humanize": humanize,
+        "humanize_amount": round(humanize_amount, 4),
         "repo_id": repo_id,
         "trf": trf,
         "split_pattern": split_pattern,
@@ -754,57 +1498,129 @@ def run_job(job: Job) -> dict:
         )
         job.log("Warning: " + warnings[-1])
 
-    pause_s = cfg["pause_ms"] / 1000.0
-    pause_samples = int(round(pause_s * SAMPLE_RATE))
     total_chars = max(1, len(re.sub(r"\s+", "", cfg["text"])))
     processed_chars = 0
     cursor = 0.0
     chunks: list[dict] = []
     audio_parts = []
+    gaps: list[int] = []
+
+    delivery_meta = DELIVERY_BY_ID.get(cfg["delivery_preset"], DELIVERY_PRESETS[0])
+    scenario_meta = SCENARIO_BY_ID.get(cfg["scenario"])
+    directed = cfg.get("_directed")
+    if not directed:
+        directed = build_directed_script(cfg["text"], cfg["split_pattern"])
+    segments = directed["segments"]
+    leading_pause_s = float(directed.get("leading_pause_s", 0.0))
+    trailing_pause_s = float(directed.get("trailing_pause_s", 0.0))
+    marker_count = int(directed.get("marker_count", 0))
+    pending_gap_s = leading_pause_s
+    if not segments:
+        raise RuntimeError("The script has no speakable text.")
+    humanize_active = bool(cfg["humanize"]) and cfg["humanize_amount"] > 0.001
+    job.log(
+        f"Delivery '{delivery_meta['label']}' | expressiveness {cfg['variation']:.2f} | "
+        f"pitch {cfg['pitch_semitones']:+.2f} st | polish "
+        + (f"{cfg['humanize_amount']:.2f}" if humanize_active else "off")
+    )
+    if marker_count:
+        job.log(
+            f"Parsed {marker_count} script marker(s) | leading pause {leading_pause_s * 1000:.0f}ms | "
+            f"trailing pause {trailing_pause_s * 1000:.0f}ms"
+        )
+    job.log(f"Split script into {len(segments)} segment(s) for expressive pacing")
+    pitch_ratio = 2.0 ** (cfg["pitch_semitones"] / 12.0)
+    if abs(cfg["pitch_semitones"]) > 0.01:
+        job.log(
+            f"Pitch {cfg['pitch_semitones']:+.2f} semitones via clean speed-compensated resampling"
+        )
 
     try:
-        gen = pipeline(
-            cfg["text"],
-            voice=voice_tensor,
-            speed=cfg["speed"],
-            split_pattern=cfg["split_pattern"],
-        )
-        for idx, r in enumerate(gen, 1):
+        for seg_i, seg in enumerate(segments):
             job.check_cancel()
-            audio = r.audio
-            if audio is None:
-                continue
-            if hasattr(audio, "detach"):
-                arr = audio.detach().cpu().float().numpy()
-            else:
-                arr = np.asarray(audio, dtype=np.float32)
-            arr = np.asarray(arr, dtype=np.float32).reshape(-1)
-            if arr.size == 0:
-                continue
-            duration = arr.size / SAMPLE_RATE
-            start = cursor
-            end = start + duration
-            graphemes = clean_text(r.graphemes or "")
-            phonemes = r.phonemes or ""
-            words = extract_words(r.tokens, start, duration)
-            chunk = {
-                "index": idx,
-                "start": round(start, 4),
-                "end": round(end, 4),
-                "text": graphemes,
-                "phonemes": phonemes,
-                "words": words,
-            }
-            chunks.append(chunk)
-            audio_parts.append(arr)
-            cursor = end + pause_s
-            processed_chars += len(re.sub(r"\s+", "", graphemes))
-            pct = 18 + 72 * min(1.0, processed_chars / total_chars)
-            job.set(
-                progress=round(min(90.0, pct), 1),
-                message=f"Generated chunk {idx} ({len(chunks)} total, {end:.1f}s of audio)",
+            seg_text = seg["text"]
+            rate_mult = float(seg.get("rate_mult", 1.0))
+            seg_speed_base, natural_gap = compute_segment_prosody(
+                seg_text,
+                seg_i,
+                bool(seg.get("paragraph_after", False)),
+                seg_i < len(segments) - 1,
+                cfg["speed"],
+                cfg["pause_ms"] / 1000.0,
+                cfg["variation"],
+                bool(seg.get("sentence_end", True)),
             )
-            job.log(f"Chunk {idx}: {len(graphemes)} chars, {duration:.2f}s, {len(words)} words")
+            seg_speed = max(0.25, min(3.0, seg_speed_base * rate_mult))
+            explicit_gap = max(0.0, float(seg.get("explicit_pause_after", 0.0)))
+            gap_after = max(natural_gap, explicit_gap)
+            # Speed-compensated pitch: synthesize at adjusted speed, then resample
+            # cleanly back to the intended duration (no phase vocoder artifacts).
+            synth_speed = max(0.2, min(4.0, seg_speed / pitch_ratio))
+            results = list(
+                pipeline(
+                    seg_text,
+                    voice=voice_tensor,
+                    speed=synth_speed,
+                    split_pattern=None,
+                )
+            )
+            got_result = False
+            for r in results:
+                job.check_cancel()
+                audio = r.audio
+                if audio is None:
+                    continue
+                if hasattr(audio, "detach"):
+                    arr = audio.detach().cpu().float().numpy()
+                else:
+                    arr = np.asarray(audio, dtype=np.float32)
+                arr = np.asarray(arr, dtype=np.float32).reshape(-1)
+                if arr.size == 0:
+                    continue
+                raw_duration = arr.size / SAMPLE_RATE
+                if abs(pitch_ratio - 1.0) > 1e-6:
+                    arr = resample_audio(arr, pitch_ratio)
+                idx = len(chunks) + 1
+                duration = arr.size / SAMPLE_RATE
+                token_scale = duration / raw_duration if raw_duration > 1e-9 else 1.0
+                gap_before_s = pending_gap_s
+                pending_gap_s = 0.0
+                gap_before_samples = int(round(gap_before_s * SAMPLE_RATE))
+                start = cursor + gap_before_s
+                end = start + duration
+                graphemes = clean_text(r.graphemes or seg_text)
+                phonemes = r.phonemes or ""
+                words = extract_words(r.tokens, start, duration, time_scale=token_scale)
+                chunk = {
+                    "index": idx,
+                    "start": round(start, 4),
+                    "end": round(end, 4),
+                    "text": graphemes,
+                    "phonemes": phonemes,
+                    "words": words,
+                    "speed": round(seg_speed, 4),
+                    "rate_mult": round(rate_mult, 4),
+                    "gap_before_ms": round(gap_before_s * 1000.0, 1),
+                    "gap_after_ms": round(gap_after * 1000.0, 1),
+                }
+                chunks.append(chunk)
+                audio_parts.append(arr)
+                gaps.append(gap_before_samples)
+                got_result = True
+                cursor = end
+                processed_chars += len(re.sub(r"\s+", "", graphemes))
+                pct = 18 + 72 * min(1.0, processed_chars / total_chars)
+                job.set(
+                    progress=round(min(90.0, pct), 1),
+                    message=f"Generated chunk {idx} ({len(chunks)} total, {end:.1f}s of audio)",
+                )
+                job.log(
+                    f"Chunk {idx}: {len(graphemes)} chars, {duration:.2f}s @ {seg_speed:.2f}x"
+                    + (f" (rate {rate_mult:.2f}x)" if abs(rate_mult - 1.0) > 1e-6 else "")
+                    + f", {len(words)} words, gap after {gap_after * 1000:.0f}ms"
+                )
+            if got_result:
+                pending_gap_s = gap_after
     except CancelledError:
         raise
     except Exception as exc:
@@ -821,10 +1637,18 @@ def run_job(job: Job) -> dict:
     job.set(stage="Post-processing", message="Concatenating audio", progress=92)
     parts = []
     for i, arr in enumerate(audio_parts):
-        if i > 0 and pause_samples > 0:
-            parts.append(np.zeros(pause_samples, dtype=np.float32))
+        gap = gaps[i] if i < len(gaps) else 0
+        if gap > 0:
+            parts.append(np.zeros(gap, dtype=np.float32))
         parts.append(arr)
+    if trailing_pause_s > 0:
+        parts.append(np.zeros(int(round(trailing_pause_s * SAMPLE_RATE)), dtype=np.float32))
     audio = np.concatenate(parts).astype(np.float32)
+
+    if humanize_active:
+        job.set(stage="Post-processing", message="Applying clean studio polish", progress=94)
+        job.log(f"Applying clean studio polish: gentle EQ + light compression at amount {cfg['humanize_amount']:.2f} (no reverb)")
+        audio = humanize_audio(audio, SAMPLE_RATE, cfg["humanize_amount"])
 
     if abs(cfg["gain_db"]) > 1e-9:
         audio = audio * np.float32(10.0 ** (cfg["gain_db"] / 20.0))
@@ -832,7 +1656,7 @@ def run_job(job: Job) -> dict:
         peak = float(np.max(np.abs(audio))) if audio.size else 0.0
         if peak > 1e-9:
             audio = audio * np.float32((10.0 ** (cfg["target_db"] / 20.0)) / peak)
-    audio = np.clip(audio, -1.0, 1.0)
+    audio = soft_limit(audio)
     total_duration = audio.size / SAMPLE_RATE
 
     # ---- Timestamps --------------------------------------------------------
@@ -848,6 +1672,18 @@ def run_job(job: Job) -> dict:
         for w in ch["words"]:
             all_words.append({**w, "chunk": ch["index"]})
 
+    delivery_payload = {
+        "preset": delivery_meta["id"],
+        "label": delivery_meta["label"],
+        "variation": cfg["variation"],
+        "pitch_semitones": cfg["pitch_semitones"],
+        "humanize": bool(cfg["humanize"]),
+        "humanize_amount": cfg["humanize_amount"],
+        "scenario": scenario_meta["id"] if scenario_meta else "custom",
+        "scenario_label": scenario_meta["label"] if scenario_meta else "Custom",
+        "script_markers": marker_count,
+    }
+
     payload = {
         "text": cfg["text"],
         "duration": round(total_duration, 4),
@@ -857,6 +1693,7 @@ def run_job(job: Job) -> dict:
         "voice": {"label": label, "mode": "custom" if cfg["custom_voice_path"] else cfg["voice_mode"]},
         "speed": cfg["speed"],
         "pause_ms": cfg["pause_ms"],
+        "delivery": delivery_payload,
         "cue_unit": cfg["cue_unit"],
         "cues": [{"id": i, **c} for i, c in enumerate(cues, 1)],
         "words": all_words,
@@ -909,6 +1746,7 @@ def run_job(job: Job) -> dict:
         "voice_label": label,
         "voice_mode": "custom" if cfg["custom_voice_path"] else cfg["voice_mode"],
         "language": {"code": cfg["lang_code"], "label": LANG_CODES[cfg["lang_code"]][0]},
+        "delivery": delivery_payload,
         "chunks": len(chunks),
         "cues": len(cues),
         "words": len(all_words),
@@ -932,6 +1770,12 @@ def run_job(job: Job) -> dict:
             "voice": cfg["voice"],
             "blend": cfg["blend"],
             "custom_voice_path": cfg["custom_voice_path"],
+            "delivery_preset": cfg["delivery_preset"],
+            "scenario": cfg["scenario"],
+            "variation": cfg["variation"],
+            "pitch_semitones": cfg["pitch_semitones"],
+            "humanize": cfg["humanize"],
+            "humanize_amount": cfg["humanize_amount"],
         },
     }
     return result

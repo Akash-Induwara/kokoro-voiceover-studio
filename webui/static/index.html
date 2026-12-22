@@ -91,6 +91,17 @@
               <input type="file" id="fileImport" accept=".txt,text/plain" hidden>
               <button class="btn small ghost" id="btnClear" title="Clear the script">Clear</button>
             </div>
+
+            <div class="marker-row">
+              <button type="button" class="chip-btn insert-marker" data-marker="[pause 2s]" title="Insert an exact 2 second pause">+ Pause 2s</button>
+              <button type="button" class="chip-btn insert-marker" data-marker="[chapter]" title="Insert a chapter break (default 2s, or write [chapter 3s])">+ Chapter</button>
+              <button type="button" class="chip-btn insert-marker" data-marker="[slow][/slow]" data-cursor="6" title="Slow down the text between these tags (0.88x)">Slow</button>
+              <button type="button" class="chip-btn insert-marker" data-marker="[fast][/fast]" data-cursor="6" title="Speed up the text between these tags (1.14x)">Fast</button>
+              <button type="button" class="chip-btn insert-marker" data-marker="[rate 0.85][/rate]" data-cursor="11" title="Set a custom speed multiplier between 0.5x and 2.0x">Rate</button>
+            </div>
+            <div class="hint marker-hint">
+              Markers: <code>[pause 2s]</code> · <code>[chapter]</code> (2s) · <code>[slow]...[/slow]</code> · <code>[fast]...[/fast]</code> · <code>[rate 0.85]...[/rate]</code>
+            </div>
           </div>
         </section>
 
@@ -110,6 +121,13 @@
               <span class="port-name">voice</span>
               <i class="socket out" id="sock-voice-voice" title="voice output"></i>
             </div>
+
+            <div class="lbl"><span>Scenario presets</span><span class="lbl-hint">blend + delivery</span></div>
+            <div class="preset-row">
+              <select id="scenarioPreset" title="Ready-made voice blends for common scenarios"></select>
+              <button class="btn small primary" id="btnApplyScenario" type="button" title="Apply this scenario">Apply</button>
+            </div>
+            <div class="hint" id="scenarioHint">Pick a scenario to load a tuned voice blend and delivery.</div>
 
             <div class="seg" id="voiceModeSeg" role="tablist">
               <button type="button" data-mode="single" class="active">Single voice</button>
@@ -136,6 +154,38 @@
             <div class="slider-row">
               <input type="range" id="speedRange" min="0.5" max="2" step="0.01" value="1">
               <input type="number" id="speedNum" min="0.5" max="2" step="0.01" value="1">
+            </div>
+
+            <div class="divider"></div>
+            <div class="lbl"><span>Emotion / delivery</span><span class="lbl-hint">performance shaping</span></div>
+            <select id="deliveryPreset" title="Performance and emotion preset"></select>
+            <div class="hint" id="deliveryHint"></div>
+
+            <div class="lbl spaced"><span>Expressiveness</span><span class="lbl-hint" id="variationValue">35%</span></div>
+            <div class="slider-row">
+              <input type="range" id="variationRange" min="0" max="1" step="0.05" value="0.35">
+              <input type="number" id="variationNum" min="0" max="1" step="0.05" value="0.35">
+            </div>
+
+            <div class="lbl spaced"><span>Pitch shift</span><span class="lbl-hint" id="pitchValue">+0.00 st</span></div>
+            <div class="slider-row">
+              <input type="range" id="pitchRange" min="-2" max="2" step="0.05" value="0">
+              <input type="number" id="pitchNum" min="-2" max="2" step="0.05" value="0">
+            </div>
+
+            <label class="check-row" title="Dry studio polish: gentle EQ and light compression, no reverb">
+              <input type="checkbox" id="humanizeToggle" checked>
+              <span class="checkbox-ui"></span>
+              <span>Clean voice polish <em>EQ · clarity · dynamics · dry</em></span>
+            </label>
+            <div class="lbl"><span>Humanize amount</span><span class="lbl-hint" id="humanizeValue">50%</span></div>
+            <div class="slider-row">
+              <input type="range" id="humanizeRange" min="0" max="1" step="0.05" value="0.5">
+              <input type="number" id="humanizeNum" min="0" max="1" step="0.05" value="0.5">
+            </div>
+
+            <div class="info-box emotion-info">
+              <b>Note:</b> Kokoro has no native emotion tags. Here, emotion is shaped with sentence pacing, punctuation pauses, clean pitch resampling, dry studio polish and voice blends — real delivery changes rather than a hidden model feature.
             </div>
 
             <details class="advanced">
